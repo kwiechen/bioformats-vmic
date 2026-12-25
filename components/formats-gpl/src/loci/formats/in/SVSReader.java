@@ -37,6 +37,7 @@ import loci.common.Constants;
 import loci.common.DataTools;
 import loci.common.DateTools;
 import loci.common.RandomAccessInputStream;
+import loci.common.Region;
 import loci.formats.CoreMetadata;
 import loci.formats.FormatException;
 import loci.formats.FormatTools;
@@ -305,6 +306,22 @@ public class SVSReader extends BaseTiffReader {
   }
 
   @Override
+  public Region getTileBoundingBox(int no, int x, int y) {
+    FormatTools.assertId(currentId, true, 1);
+
+    try {
+      IFD ifd = getIFD(no);
+      int width = (int) ifd.getTileWidth();
+      int height = (int) ifd.getTileLength();
+      return new Region(x * width, y * height, width, height);
+    }
+    catch (FormatException e) {
+      LOGGER.debug("Could not get tile bounding box", e);
+    }
+    return super.getTileBoundingBox(no, x, y);
+  }
+
+  @Override
   public byte[] openCompressedBytes(int no, int x, int y) throws FormatException, IOException {
     FormatTools.assertId(currentId, true, 1);
     IFD ifd = getIFD(no);
@@ -333,6 +350,9 @@ public class SVSReader extends BaseTiffReader {
     CodecOptions options = ifd.getCompression().getCompressionCodecOptions(ifd);
     options.width = (int) ifd.getTileWidth();
     options.height = (int) ifd.getTileLength();
+    options.maxBytes =
+      options.width * options.height *
+      FormatTools.getBytesPerPixel(getPixelType()) * getRGBChannelCount();
     return options;
   }
 
@@ -603,6 +623,10 @@ public class SVSReader extends BaseTiffReader {
             }
           }
         }
+        if (ms.pixelSize == null && pos[1] > 0) {
+          SVSCoreMetadata parentResolution = (SVSCoreMetadata) core.get(pos[0], 0);
+          ms.pixelSize = FormatTools.getScaledPhysicalSize(parentResolution.pixelSize, parentResolution.sizeX, ms.sizeX);
+        }
       }
     }
     setSeries(0);
@@ -829,7 +853,7 @@ public class SVSReader extends BaseTiffReader {
    * Get the IFD corresponding to the given plane in the current series.
    * Initializes the underlying TiffParser if necessary.
    *
-   * @param plane index
+   * @param no index
    * @return corresponding IFD
    */
   protected IFD getIFD(int no) {

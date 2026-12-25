@@ -195,6 +195,7 @@ public class ZeissCZIReader extends FormatReader {
 
   private transient Length zStep;
 
+  private transient boolean isPALM = false;
   private transient int plateRows;
   private transient int plateColumns;
   private transient ArrayList<String> platePositions = new ArrayList<String>();
@@ -392,10 +393,7 @@ public class ZeissCZIReader extends FormatReader {
     int compression = -1;
     try {
       int minTileX = Integer.MAX_VALUE, minTileY = Integer.MAX_VALUE;
-      int baseResolution = currentIndex;
-      while (baseResolution > 0 && core.get(baseResolution - 1).sizeX > core.get(baseResolution).sizeX) {
-        baseResolution--;
-      }
+      int baseResolution = getBaseResolution();
       for (SubBlock plane : planes) {
         if ((plane.planeIndex == no && ((maxResolution == 0 && plane.coreIndex == currentIndex) ||
           (maxResolution > 0 && plane.coreIndex == baseResolution))) ||
@@ -594,6 +592,7 @@ public class ZeissCZIReader extends FormatReader {
       tileHeight = null;
       scaleFactor = 0;
       zStep = null;
+      isPALM = false;
       plateRows = 0;
       plateColumns = 0;
       platePositions.clear();
@@ -1125,7 +1124,6 @@ public class ZeissCZIReader extends FormatReader {
     String firstXML = null;
     boolean canSkipXML = true;
     String currentPath = new Location(currentId).getAbsolutePath();
-    boolean isPALM = false;
     if (planes.size() <= 2 && getImageCount() <= 2) {
       for (Segment segment : segments) {
         String path = new Location(segment.filename).getAbsolutePath();
@@ -1912,6 +1910,13 @@ public class ZeissCZIReader extends FormatReader {
     int minY = Integer.MAX_VALUE;
     int maxY = Integer.MIN_VALUE;
 
+    int minPhase = Integer.MAX_VALUE;
+    int maxPhase = Integer.MIN_VALUE;
+    int minRotation = Integer.MAX_VALUE;
+    int maxRotation = Integer.MIN_VALUE;
+    int minIllumination = Integer.MAX_VALUE;
+    int maxIllumination = Integer.MIN_VALUE;
+
     int dimensionCount = 0;
     for (SubBlock plane : planes) {
       if (xyOnly && plane.coreIndex != coreIndex) {
@@ -1988,9 +1993,8 @@ public class ZeissCZIReader extends FormatReader {
     		    }
             break;
           case 'R':
-            if (dimension.start >= rotations) {
-              rotations = dimension.start + 1;
-            }
+            minRotation = (int) Math.min(minRotation, dimension.start);
+            maxRotation = (int) Math.max(maxRotation, dimension.start + dimension.size);
             break;
           case 'S':
             if (dimension.start < minPositions) {
@@ -2001,9 +2005,8 @@ public class ZeissCZIReader extends FormatReader {
             }
             break;
           case 'I':
-            if (dimension.start >= illuminations) {
-              illuminations = dimension.start + 1;
-            }
+            minIllumination = (int) Math.min(minIllumination, dimension.start);
+            maxIllumination = (int) Math.max(maxIllumination, dimension.start + dimension.size);
             break;
           case 'B':
             if (dimension.start >= acquisitions) {
@@ -2016,9 +2019,8 @@ public class ZeissCZIReader extends FormatReader {
             }
             break;
           case 'H':
-            if (dimension.start >= phases) {
-              phases = dimension.start + 1;
-            }
+            minPhase = (int) Math.min(minPhase, dimension.start);
+            maxPhase = (int) Math.max(maxPhase, dimension.start + dimension.size);
             break;
           case 'V':
             if (dimension.start >= angles) {
@@ -2033,6 +2035,15 @@ public class ZeissCZIReader extends FormatReader {
     if (maxPositions > Integer.MIN_VALUE && minPositions < Integer.MAX_VALUE) {
       positions = maxPositions - minPositions + 1;
     }
+    if (maxPhase > Integer.MIN_VALUE && minPhase < Integer.MAX_VALUE) {
+      phases = maxPhase - minPhase;
+    }
+    if (maxRotation > Integer.MIN_VALUE && minRotation < Integer.MAX_VALUE) {
+      rotations = maxRotation - minRotation;
+    }
+    if (maxIllumination > Integer.MIN_VALUE && minIllumination < Integer.MAX_VALUE) {
+      illuminations = maxIllumination - minIllumination;
+    }
 
     if (xyOnly && trimDimensions()) {
       ms0.sizeX = maxX - minX;
@@ -2040,6 +2051,21 @@ public class ZeissCZIReader extends FormatReader {
     }
 
     setCoreIndex(previousCoreIndex);
+  }
+
+  /**
+   * Get the base resolution index for a pyramid containing the current core index.
+   */
+  private int getBaseResolution() {
+    int baseResolution = getCoreIndex();
+    // the check on the ratio between two CoreMetadata's sizeX is to ensure that
+    // slight variations in size between two base resolutions are handled correctly
+    while (baseResolution > 0 && core.get(baseResolution - 1).sizeX > core.get(baseResolution).sizeX &&
+      Math.round((double) core.get(baseResolution - 1).sizeX / core.get(baseResolution).sizeX) > 1)
+    {
+      baseResolution--;
+    }
+    return baseResolution;
   }
 
   private void assignPlaneIndices() {
@@ -2200,13 +2226,13 @@ public class ZeissCZIReader extends FormatReader {
           p / (getImageCount() * (getSeriesCount() / angles));
       }
 
-      if (rotations > 0) {
+      if (rotations > 1) {
         z = r * (getSizeZ() / rotations) + z;
       }
-      if (illuminations > 0) {
+      if (illuminations > 1) {
         c = i * (getSizeC() / illuminations) + c;
       }
-      if (phases > 0) {
+      if (phases > 1) {
         t = phase * (getSizeT() / phases) + t;
       }
 
@@ -2913,14 +2939,40 @@ public class ZeissCZIReader extends FormatReader {
           PositiveFloat size = new PositiveFloat(value);
 
           if (id.equals("X")) {
+            Length sizeX = FormatTools.createLength(size, UNITS.MICROMETER);
+            int baseX = getSizeX();
             for (int series=0; series<getSeriesCount(); series++) {
-              store.setPixelsPhysicalSizeX(FormatTools.createLength(size, UNITS.MICROMETER), series);
+              setSeries(series);
+              if (getSeriesCount() - series <= extraImages.size() ||
+                series == getBaseResolution())
+              {
+                baseX = getSizeX();
+              }
+              Length scaledX = sizeX;
+              if (!isPALM) {
+                scaledX = FormatTools.getScaledPhysicalSize(sizeX, baseX, getSizeX());
+              }
+              store.setPixelsPhysicalSizeX(scaledX, series);
             }
+            setSeries(0);
           }
           else if (id.equals("Y")) {
+            Length sizeY = FormatTools.createLength(size, UNITS.MICROMETER);
+            int baseY = getSizeY();
             for (int series=0; series<getSeriesCount(); series++) {
-              store.setPixelsPhysicalSizeY(FormatTools.createLength(size, UNITS.MICROMETER), series);
+              setSeries(series);
+              if (getSeriesCount() - series <= extraImages.size() ||
+                series == getBaseResolution())
+              {
+                baseY = getSizeY();
+              }
+              Length scaledY = sizeY;
+              if (!isPALM) {
+                scaledY = FormatTools.getScaledPhysicalSize(sizeY, baseY, getSizeY());
+              }
+              store.setPixelsPhysicalSizeY(scaledY, series);
             }
+            setSeries(0);
           }
           else if (id.equals("Z")) {
             zStep = FormatTools.createLength(size, UNITS.MICROMETER);
@@ -3477,8 +3529,9 @@ public class ZeissCZIReader extends FormatReader {
       Element regionsSetup = getFirstNode(acquisition, "RegionsSetup");
 
       if (regionsSetup != null) {
+        String activated = regionsSetup.getAttribute("IsActivated");
         Element sampleHolder = getFirstNode(regionsSetup, "SampleHolder");
-        if (sampleHolder != null) {
+        if (sampleHolder != null && !"false".equalsIgnoreCase(activated)) {
           Element template = getFirstNode(sampleHolder, "Template");
           if (template != null) {
             Element templateRows = getFirstNode(template, "ShapeRows");

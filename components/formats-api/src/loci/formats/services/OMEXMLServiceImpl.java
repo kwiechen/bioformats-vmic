@@ -42,7 +42,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.transform.Templates;
 import javax.xml.transform.TransformerConfigurationException;
@@ -958,6 +957,25 @@ public class OMEXMLServiceImpl extends AbstractService implements OMEXMLService
     omexmlMeta.setRoot(root);
   }
 
+  /** @see OMEXMLService#removeChannels(OMEXMLMetadata) */
+  @Override
+  public void removeChannels(OMEXMLMetadata omexmlMeta) {
+    omexmlMeta.resolveReferences();
+    OMEXMLMetadataRoot root = (OMEXMLMetadataRoot) omexmlMeta.getRoot();
+    for (int image=0; image<root.sizeOfImageList(); image++) {
+      Pixels img = root.getImage(image).getPixels();
+      int sizeC = img.getSizeC().getNumberValue().intValue();
+      List<Channel> channels = img.copyChannelList();
+      for (int c=0; c<channels.size(); c++) {
+        Channel channel = channels.get(c);
+        if (channel.getID() == null || c >= sizeC) {
+          img.removeChannel(channel);
+        }
+      }
+    }
+    omexmlMeta.setRoot(root);
+  }
+
   /** @see OMEXMLService#removeChannels(OMEXMLMetadata, int, int) */
   @Override
   public void removeChannels(OMEXMLMetadata omexmlMeta, int image, int sizeC) {
@@ -1003,13 +1021,7 @@ public class OMEXMLServiceImpl extends AbstractService implements OMEXMLService
     OMEXMLMetadataRoot omeRoot1 = (OMEXMLMetadataRoot) src1.getRoot();
     OMEXMLMetadataRoot omeRoot2 = (OMEXMLMetadataRoot) src2.getRoot();
 
-    DocumentBuilder builder = null;
-    try {
-      builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
-    }
-    catch (ParserConfigurationException e) {
-      return false;
-    }
+    DocumentBuilder builder = XMLTools.createBuilder();
 
     Document doc1 = builder.newDocument();
     Document doc2 = builder.newDocument();

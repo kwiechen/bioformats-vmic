@@ -60,6 +60,7 @@ import loci.common.IniList;
 import loci.common.IniParser;
 import loci.common.IniTable;
 import loci.common.Location;
+import loci.common.Region;
 import loci.common.services.DependencyException;
 import loci.common.services.ServiceException;
 import loci.common.services.ServiceFactory;
@@ -67,8 +68,17 @@ import loci.formats.CoreMetadata;
 import loci.formats.FormatException;
 import loci.formats.FormatReader;
 import loci.formats.FormatTools;
+import loci.formats.IAxisOrientationReader;
 import loci.formats.MetadataTools;
+import loci.formats.Orientation;
+import loci.formats.OrientationTerm;
+import loci.formats.OrientationType;
 import loci.formats.ResourceNamer;
+import loci.formats.codec.Codec;
+import loci.formats.codec.CodecOptions;
+import loci.formats.codec.JPEG2000Codec;
+import loci.formats.codec.JPEGCodec;
+import loci.formats.codec.PassthroughCodec;
 import loci.formats.gui.AWTImageTools;
 import loci.formats.meta.MetadataStore;
 import loci.formats.ome.OMEXMLMetadata;
@@ -106,9 +116,9 @@ import ome.units.UNITS;
  *  <li>showinf 'Plate&amp;screens=0&amp;plates=1&amp;plateRows=3&amp;plateCols=3&amp;fields=8&amp;plateAcqs=5.fake'</li>
  *  <li>showinf 'regions&amp;points=10&amp;ellipses=5&amp;rectangles=10.fake'</li>
  *  <li>showinf 'pyramid&amp;sizeX=10000&amp;sizeY=10000&amp;resolutions=5&amp;resolutionScale=2.fake' -noflat -resolution 4</li>
- * </ul></p>
+ * </ul>
  */
-public class FakeReader extends FormatReader {
+public class FakeReader extends FormatReader implements IAxisOrientationReader {
 
   // -- Constants --
   private static final long ANN_LONG_VALUE = 365;
@@ -215,6 +225,8 @@ public class FakeReader extends FormatReader {
   /** List of used files if the fake is a SPW structure */
   private List<String> fakeSeries = new ArrayList<String>();
 
+  private List<Orientation> orientations = new ArrayList<Orientation>();
+
   private OMEXMLMetadata omeXmlMetadata;
 
   private OMEXMLService omeXmlService;
@@ -226,10 +238,18 @@ public class FakeReader extends FormatReader {
   private transient int fields = 0;
   private transient int plateAcqs = 0;
 
+  private transient int resolutionCount = 1;
+  private transient int resolutionScale = DEFAULT_RESOLUTION_SCALE;
+
   // Misc. debugging
   private int sleepOpenBytes = 0;
   private int sleepInitFile = 0;
   private boolean labelPlanes = false;
+
+  // precompressed tile options
+  private int tileRows = 1;
+  private int tileColumns = 1;
+  private String codec = "null";
 
   static void sleep(String msg, int ms) {
     if (ms <= 0) return; // EARLY EXIT
@@ -317,6 +337,82 @@ public class FakeReader extends FormatReader {
     hasCompanionFiles = true;
   }
 
+  // -- ICompressedTileReader API methods --
+
+  @Override
+  public int getTileRows(int no) {
+    FormatTools.assertId(currentId, true, 1);
+    return tileRows;
+  }
+
+  @Override
+  public int getTileColumns(int no) {
+    FormatTools.assertId(currentId, true, 1);
+    return tileColumns;
+  }
+
+  @Override
+  public Region getTileBoundingBox(int no, int x, int y) {
+    FormatTools.assertId(currentId, true, 1);
+    return new Region(x * getOptimalTileWidth(), y * getOptimalTileHeight(),
+      getOptimalTileWidth(), getOptimalTileHeight());
+  }
+
+  @Override
+  public byte[] openCompressedBytes(int no, int x, int y) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+    CodecOptions options = getTileCodecOptions(no, x, y);
+    byte[] buf = openBytes(no, x * options.width, y * options.height, options.width, options.height);
+    Codec codec = getTileCodec(no);
+    return codec.compress(buf, options);
+  }
+
+  @Override
+  public byte[] openCompressedBytes(int no, byte[] buf, int x, int y) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+    byte[] b = openCompressedBytes(no, x, y);
+    System.arraycopy(b, 0, buf, 0, b.length);
+    return buf;
+  }
+
+  @Override
+  public Codec getTileCodec(int no) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+    if (codec.equalsIgnoreCase("jpeg")) {
+      return new JPEGCodec();
+    }
+    else if (codec.equalsIgnoreCase("jpeg2000")) {
+      return new JPEG2000Codec();
+    }
+    return new PassthroughCodec();
+  }
+
+  @Override
+  public CodecOptions getTileCodecOptions(int no, int x, int y) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+
+    CodecOptions options = new CodecOptions();
+    options.width = getOptimalTileWidth();
+    options.height = getOptimalTileHeight();
+    options.channels = getRGBChannelCount();
+    options.bitsPerSample = FormatTools.getBytesPerPixel(getPixelType()) * 8;
+    options.littleEndian = isLittleEndian();
+    options.interleaved = isInterleaved();
+    options.signed = FormatTools.isSigned(getPixelType());
+    return options;
+  }
+
+  // -- IAxisOrientation API methods --
+
+  @Override
+  public Orientation[] getAxisOrientations() {
+    FormatTools.assertId(currentId, true, 1);
+    if (orientations.size() == 0) {
+      return new Orientation[5];
+    }
+    return orientations.toArray(new Orientation[orientations.size()]);
+  }
+
   // -- IFormatReader API methods --
 
   @Override
@@ -327,6 +423,18 @@ public class FakeReader extends FormatReader {
   @Override
   public short[][] get16BitLookupTable() throws FormatException, IOException {
     return ac < 0 || lut16 == null ? null : lut16[ac];
+  }
+
+  @Override
+  public int getOptimalTileWidth() {
+    FormatTools.assertId(currentId, true, 1);
+    return getSizeX() / tileColumns;
+  }
+
+  @Override
+  public int getOptimalTileHeight() {
+    FormatTools.assertId(currentId, true, 1);
+    return getSizeY() / tileRows;
   }
 
   @Override
@@ -586,9 +694,14 @@ public class FakeReader extends FormatReader {
     plateCols = 0;
     fields = 0;
     plateAcqs = 0;
+    resolutionCount = 1;
+    resolutionScale = DEFAULT_RESOLUTION_SCALE;
     labelPlanes = false;
     excitationWavelengths.clear();
     emissionWavelengths.clear();
+    tileRows = 1;
+    tileColumns = 1;
+    codec = "null";
     super.close(fileOnly);
   }
 
@@ -690,8 +803,6 @@ public class FakeReader extends FormatReader {
     boolean withInstrument = false;
 
     int seriesCount = 1;
-    int resolutionCount = 1;
-    int resolutionScale = DEFAULT_RESOLUTION_SCALE;
     int lutLength = 3;
 
     String acquisitionDate = null;
@@ -703,6 +814,8 @@ public class FakeReader extends FormatReader {
 
     // add properties file values to list of tokens.
     if (iniFile != null) {
+      orientations.clear();
+
       IniParser parser = new IniParser();
       IniList list = parser.parseINI(new File(iniFile));
 
@@ -857,6 +970,15 @@ public class FakeReader extends FormatReader {
         sleepInitFile = intValue;
       } else if (key.equals("labelPlanes")) {
         labelPlanes = boolValue;
+      }
+      else if (key.equals("tileRows")) {
+        tileRows = intValue;
+      }
+      else if (key.equals("tileColumns")) {
+        tileColumns = intValue;
+      }
+      else if (key.equals("codec")) {
+        codec = value;
       }
     }
 
@@ -1046,9 +1168,19 @@ public class FakeReader extends FormatReader {
   private void fillPhysicalSizes(MetadataStore store) {
     if (physicalSizeX == null && physicalSizeY == null && physicalSizeZ == null) return;
     for (int s=0; s<getSeriesCount(); s++) {
-      store.setPixelsPhysicalSizeX(physicalSizeX, s);
-      store.setPixelsPhysicalSizeY(physicalSizeY, s);
-      store.setPixelsPhysicalSizeZ(physicalSizeZ, s);
+      Length scaledX = physicalSizeX;
+      Length scaledY = physicalSizeY;
+      Length scaledZ = physicalSizeZ;
+      if (hasFlattenedResolutions()) {
+        int res = s % resolutionCount;
+        double resScale = Math.pow(resolutionScale, res);
+        scaledX = FormatTools.getScaledPhysicalSize(scaledX, resScale);
+        scaledY = FormatTools.getScaledPhysicalSize(scaledY, resScale);
+        scaledZ = FormatTools.getScaledPhysicalSize(scaledZ, resScale);
+      }
+      store.setPixelsPhysicalSizeX(scaledX, s);
+      store.setPixelsPhysicalSizeY(scaledY, s);
+      store.setPixelsPhysicalSizeZ(scaledZ, s);
     }
   }
 
@@ -1358,6 +1490,31 @@ public class FakeReader extends FormatReader {
   private void parseSeriesTable(IniTable table, MetadataStore store, int newSeries) {
     int s = getSeries();
     setSeries(newSeries);
+
+    // axis count is inferred from dimensionality
+    // this could be updated when modulo dimensions are supported
+    int axes = 5;
+
+    for (int a=0; a<axes; a++) {
+      String type = table.get("AxisOrientationType_" + a);
+      String term = table.get("AxisOrientationTerm_" + a);
+      Orientation orientation = null;
+      if (type != null && term != null) {
+        OrientationType orientType = OrientationType.fromString(type);
+        if (orientType != null) {
+          OrientationTerm[] enumValues = orientType.getOrientationTermClass().getEnumConstants();
+          if (enumValues != null) {
+            for (OrientationTerm t : enumValues) {
+              if (t.getDefinedTerm().equals(term)) {
+                orientation = new Orientation(orientType, t);
+                break;
+              }
+            }
+          }
+        }
+      }
+      orientations.add(orientation);
+    }
 
     for (int c=0; c<getEffectiveSizeC(); c++) {
       String channelName = table.get("ChannelName_" + c);

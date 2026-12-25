@@ -46,6 +46,7 @@ import java.util.List;
 import loci.common.DataTools;
 import loci.common.Location;
 import loci.common.RandomAccessInputStream;
+import loci.common.Region;
 import loci.common.services.DependencyException;
 import loci.common.services.ServiceException;
 import loci.common.services.ServiceFactory;
@@ -58,6 +59,8 @@ import loci.formats.MetadataTools;
 import loci.formats.MissingLibraryException;
 import loci.formats.Modulo;
 import loci.formats.SubResolutionFormatReader;
+import loci.formats.codec.Codec;
+import loci.formats.codec.CodecOptions;
 import loci.formats.meta.MetadataStore;
 import loci.formats.ome.OMEPyramidStore;
 import loci.formats.ome.OMEXMLMetadata;
@@ -103,22 +106,137 @@ public class OMETiffReader extends SubResolutionFormatReader {
   private int lastPlane = 0;
   private boolean hasSPW;
 
-  private OMEXMLService service;
-  private transient OMEXMLMetadata meta;
-  private String metaFile;
+  /** OMEXMLService that can be used to manipulate OME-XML. */
+  protected OMEXMLService service;
 
+  /** Represents OME-XML stored in the current OME-TIFF file(s). */
+  protected transient OMEXMLMetadata meta;
+
+  private String metaFile;
   private String metadataFile;
 
   // -- Constructor --
 
   /** Constructs a new OME-TIFF reader. */
   public OMETiffReader() {
-    super("OME-TIFF", OME_TIFF_SUFFIXES);
+    this("OME-TIFF", OME_TIFF_SUFFIXES);
+  }
+
+  public OMETiffReader(String name, String[] suffixes) {
+    super(name, suffixes);
     suffixNecessary = false;
     suffixSufficient = false;
     domains = FormatTools.NON_GRAPHICS_DOMAINS;
     hasCompanionFiles = true;
     datasetDescription = "One or more .ome.tiff files";
+  }
+
+  // -- ICompressedTileReader API methods --
+
+  @Override
+  public int getTileRows(int no) {
+    FormatTools.assertId(currentId, true, 1);
+    try {
+      IFD ifd = getSubresolutionIFD(no);
+      if (ifd != null) {
+        return (int) ifd.getTilesPerColumn();
+      }
+    }
+    catch (FormatException|IOException e) {
+      LOGGER.debug("Could not get tile row count", e);
+    }
+    return super.getTileRows(no);
+  }
+
+  @Override
+  public int getTileColumns(int no) {
+    FormatTools.assertId(currentId, true, 1);
+    try {
+      IFD ifd = getSubresolutionIFD(no);
+      if (ifd != null) {
+        return (int) ifd.getTilesPerRow();
+      }
+    }
+    catch (FormatException|IOException e) {
+      LOGGER.debug("Could not get tile column count", e);
+    }
+    return super.getTileColumns(no);
+  }
+
+  @Override
+  public Region getTileBoundingBox(int no, int x, int y) {
+    FormatTools.assertId(currentId, true, 1);
+    try {
+      IFD ifd = getSubresolutionIFD(no);
+      if (ifd != null) {
+        int width = (int) ifd.getTileWidth();
+        int height = (int) ifd.getTileLength();
+        return new Region(x * width, y * height, width, height);
+      }
+    }
+    catch (FormatException|IOException e) {
+      LOGGER.debug("Could not get tile bounding box", e);
+    }
+    return super.getTileBoundingBox(no, x, y);
+  }
+
+  @Override
+  public byte[] openCompressedBytes(int no, int x, int y) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+    IFD ifd = getSubresolutionIFD(no);
+    if (ifd != null) {
+      MinimalTiffReader r = (MinimalTiffReader) info[series][no].reader;
+      byte[] buf = new byte[(int) r.getCompressedByteCount(ifd, x, y)];
+      return openCompressedBytes(no, buf, x, y);
+    }
+    return super.openCompressedBytes(no, x, y);
+  }
+
+  @Override
+  public byte[] openCompressedBytes(int no, byte[] buf, int x, int y) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+    IFD ifd = getSubresolutionIFD(no);
+    if (ifd != null) {
+      if (ifd.getPlanarConfiguration() == 2 && getRGBChannelCount() > 1) {
+        throw new UnsupportedOperationException("Planar RGB data not supported when reading compressed tiles");
+      }
+
+      MinimalTiffReader r = (MinimalTiffReader) info[series][no].reader;
+      if (r.getCurrentFile() == null) {
+        initializeReader(r, info[series][lastPlane].id);
+      }
+      else {
+        r.reopenFile();
+      }
+      return r.copyTile(ifd, buf, x, y);
+    }
+    return super.openCompressedBytes(no, buf, x, y);
+  }
+
+  @Override
+  public Codec getTileCodec(int no) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+    IFD ifd = getSubresolutionIFD(no);
+    if (ifd != null) {
+      return ifd.getCompression().getCodec();
+    }
+    return super.getTileCodec(no);
+  }
+
+  @Override
+  public CodecOptions getTileCodecOptions(int no, int x, int y) throws FormatException, IOException {
+    FormatTools.assertId(currentId, true, 1);
+    IFD ifd = getSubresolutionIFD(no);
+    if (ifd != null) {
+      CodecOptions options = ifd.getCompression().getCompressionCodecOptions(ifd);
+      options.width = (int) ifd.getTileWidth();
+      options.height = (int) ifd.getTileLength();
+      options.maxBytes =
+        options.width * options.height *
+        FormatTools.getBytesPerPixel(getPixelType()) * getRGBChannelCount();
+      return options;
+    }
+    return super.getTileCodecOptions(no, x, y);
   }
 
   // -- IFormatReader API methods --
@@ -356,40 +474,18 @@ public class OMETiffReader extends SubResolutionFormatReader {
   {
     FormatTools.checkPlaneParameters(this, no, buf.length, x, y, w, h);
     lastPlane = no;
-    int i = info[series][no].ifd;
 
-    if (!info[series][no].exists ||
-      info[series][no].reader == null ||
-      info[series][no].id == null)
-    {
+    IFD ifd = getIFD(no);
+
+    if (ifd == null) {
       Arrays.fill(buf, getFillColor());
       return buf;
     }
 
     MinimalTiffReader r = (MinimalTiffReader) info[series][no].reader;
-    if (r.getCurrentFile() == null) {
-      initializeReader(r, info[series][no].id);
-    }
-    r.lastPlane = i;
-    IFDList ifdList = r.getIFDs();
-    if (i >= ifdList.size()) {
-      LOGGER.warn("Error untangling IFDs; the OME-TIFF file may be malformed (IFD #{} missing).", i);
-      return buf;
-    }
-    IFD ifd = ifdList.get(i);
     try (RandomAccessInputStream s = new RandomAccessInputStream(info[series][no].id, 16)) {
       TiffParser p = new TiffParser(s);
-      if (resolution > 0) {
-        // read the required SubIFD, but don't attempt to read the ImageDescription
-        // the ImageDescription will be completely ignored anyway
-        // it may be quite large (> 10 MB) in which case this has a significant
-        // impact on read time and memory usage
-        p.setDoCaching(false);
-        long offset = ifd.getIFDLongArray(IFD.SUB_IFD)[((OMETiffCoreMetadata)core.get(series, resolution)).subresolutionOffset];
-        ifd = p.getIFD(offset);
-        ifd.remove(IFD.IMAGE_DESCRIPTION);
-        p.fillInIFD(ifd);
-      }
+      ifd = getSubresolutionIFD(no);
       p.getSamples(ifd, buf, x, y, w, h);
     }
 
@@ -569,11 +665,7 @@ public class OMETiffReader extends SubResolutionFormatReader {
     }
 
     hasSPW = meta.getPlateCount() > 0;
-
-    for (int i=0; i<meta.getImageCount(); i++) {
-      int sizeC = meta.getPixelsSizeC(i).getValue();
-      service.removeChannels(meta, i, sizeC);
-    }
+    service.removeChannels(meta);
 
     // if flattened resolutions are requested, remove resolution annotations
     // otherwise, MetadataStore and reader metadata will be inconsistent
@@ -774,7 +866,7 @@ public class OMETiffReader extends SubResolutionFormatReader {
       }
       meta.setRoot(root);
 
-      service.convertMetadata(meta, metadataStore);
+      convertMetadata(meta, metadataStore);
       MetadataTools.populatePixels(metadataStore, this);
 
       addSubResolutions();
@@ -782,7 +874,7 @@ public class OMETiffReader extends SubResolutionFormatReader {
       return;
     }
 
-    service.convertMetadata(meta, metadataStore);
+    convertMetadata(meta, metadataStore);
 
     // determine series count from Image and Pixels elements
     int seriesCount = meta.getImageCount();
@@ -810,7 +902,11 @@ public class OMETiffReader extends SubResolutionFormatReader {
         }
         else {
           filename = meta.getUUIDFileName(i, td);
-          if (!new Location(dir, filename).exists()) filename = null;
+          if (!new Location(dir, filename).exists()) {
+            LOGGER.error("Missing file {} for UUID {} (planes will be black)",
+              filename, uuid);
+            filename = null;
+          }
           if (filename == null) {
             if (uuid.equals(currentUUID) || currentUUID == null) {
               // UUID references this file
@@ -1344,9 +1440,9 @@ public class OMETiffReader extends SubResolutionFormatReader {
           metadataStore.setPlaneTheT(t, i, p);
         }
       }
-    }
-    for (int i=0; i<acquiredDates.length; i++) {
-      if (acquiredDates[i] != null) {
+      if (acquiredDates.length == meta.getImageCount() &&
+        acquiredDates[i] != null)
+      {
         metadataStore.setImageAcquisitionDate(
             new Timestamp(acquiredDates[i]), i);
       }
@@ -1373,6 +1469,7 @@ public class OMETiffReader extends SubResolutionFormatReader {
    * @return the metadata store.
    * @deprecated Use the general {@link SubResolutionFormatReader#getMetadataStore()} method.
    */
+  @Deprecated
   public MetadataStore getMetadataStoreForDisplay() {
     return getMetadataStore();
   }
@@ -1391,11 +1488,31 @@ public class OMETiffReader extends SubResolutionFormatReader {
    * @return the metadata store.
    * @deprecated Use the general {@link SubResolutionFormatReader#getMetadataStore()} method.
    */
+  @Deprecated
   public MetadataStore getMetadataStoreForConversion() {
     return getMetadataStore();
   }
 
   // -- Helper methods --
+
+  /**
+   * Convert metadata contained within an OMEXMLMetadata object to a separate
+   * MetadataStore. The OMEXMLMetadata object is expected to represent the original
+   * OME-XML stored in this OME-TIFF. The MetadataStore is expected to represent
+   * the output metadata; if the MetadataStore is of type OMEXMLMetadata, the output
+   * is expected to be valid OME-XML.
+   *
+   * By default, this simply copies everything from the source OMEXMLMetadata
+   * to the destination MetadataStore without modification. Classes that extend
+   * OMETiffReader may wish to override this method if the OME-XML stored in
+   * the OME-TIFF is expected to be invalid or incorrect.
+   *
+   * @param meta source representing stored OME-XML
+   * @param store destination representing valid OME metadata
+   */
+  protected void convertMetadata(OMEXMLMetadata meta, MetadataStore store) {
+    service.convertMetadata(meta, store);
+  }
 
   private String normalizeFilename(String dir, String name) {
      Location file = new Location(dir, name);
@@ -1420,7 +1537,7 @@ public class OMETiffReader extends SubResolutionFormatReader {
       int i = info[s][0].ifd;
       MinimalTiffReader r = (MinimalTiffReader) info[s][0].reader;
       if (r.getCurrentFile() == null) {
-        r.setId(info[s][0].id);
+        initializeReader(r, info[s][0].id);
       }
       r.lastPlane = i;
       IFDList ifdList = r.getIFDs();
@@ -1520,6 +1637,49 @@ public class OMETiffReader extends SubResolutionFormatReader {
   {
     r.setId(file);
     removeIFDComments(r);
+  }
+
+  private IFD getSubresolutionIFD(int no) throws FormatException, IOException {
+    IFD ifd = getIFD(no);
+    if (ifd == null) {
+      return null;
+    }
+    try (RandomAccessInputStream s = new RandomAccessInputStream(info[series][no].id, 16)) {
+      TiffParser p = new TiffParser(s);
+      if (resolution > 0) {
+        // read the required SubIFD, but don't attempt to read the ImageDescription
+        // the ImageDescription will be completely ignored anyway
+        // it may be quite large (> 10 MB) in which case this has a significant
+        // impact on read time and memory usage
+        p.setDoCaching(false);
+        long offset = ifd.getIFDLongArray(IFD.SUB_IFD)[((OMETiffCoreMetadata)core.get(series, resolution)).subresolutionOffset];
+        ifd = p.getIFD(offset);
+        ifd.remove(IFD.IMAGE_DESCRIPTION);
+        p.fillInIFD(ifd);
+      }
+    }
+    return ifd;
+  }
+
+  private IFD getIFD(int no) throws FormatException, IOException {
+    if (!info[series][no].exists ||
+      info[series][no].reader == null ||
+      info[series][no].id == null)
+    {
+      return null;
+    }
+
+    MinimalTiffReader r = (MinimalTiffReader) info[series][no].reader;
+    if (r.getCurrentFile() == null) {
+      initializeReader(r, info[series][no].id);
+    }
+    r.lastPlane = info[series][no].ifd;
+    IFDList ifdList = r.getIFDs();
+    if (r.lastPlane >= ifdList.size()) {
+      LOGGER.warn("Error untangling IFDs; the OME-TIFF file may be malformed (IFD #{} missing).", r.lastPlane);
+      return null;
+    }
+    return ifdList.get(r.lastPlane);
   }
 
   private void removeIFDComments(IFormatReader r) {

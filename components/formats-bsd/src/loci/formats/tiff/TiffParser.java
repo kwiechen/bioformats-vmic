@@ -114,7 +114,10 @@ public class TiffParser implements Closeable {
     doCaching = true;
     try {
       long fp = in.getFilePointer();
-      checkHeader();
+      Boolean littleEndian = checkHeader();
+      if (littleEndian == null) {
+        LOGGER.debug("Endian check failed, this may be an invalid file");
+      }
       in.seek(fp);
     }
     catch (IOException e) { }
@@ -536,6 +539,8 @@ public class TiffParser implements Closeable {
         ifd.put(Integer.valueOf(entry.getTag()), getIFDValue(entry));
       }
     }
+
+    updateOnDemandStreams(ifd);
   }
 
   /** Retrieve the value corresponding to the given TiffIFDEntry. */
@@ -751,18 +756,7 @@ public class TiffParser implements Closeable {
     int pixel = ifd.getBytesPerSample()[0];
     int effectiveChannels = planarConfig == 2 ? 1 : samplesPerPixel;
 
-    if (ifd.get(IFD.STRIP_BYTE_COUNTS) instanceof OnDemandLongArray) {
-      OnDemandLongArray counts = (OnDemandLongArray) ifd.get(IFD.STRIP_BYTE_COUNTS);
-      if (counts != null) {
-        counts.setStream(in);
-      }
-    }
-    if (ifd.get(IFD.TILE_BYTE_COUNTS) instanceof OnDemandLongArray) {
-      OnDemandLongArray counts = (OnDemandLongArray) ifd.get(IFD.TILE_BYTE_COUNTS);
-      if (counts != null) {
-        counts.setStream(in);
-      }
-    }
+    updateOnDemandStreams(ifd);
 
     long[] stripByteCounts = ifd.getStripByteCounts();
     long[] rowsPerStrip = ifd.getRowsPerStrip();
@@ -773,7 +767,7 @@ public class TiffParser implements Closeable {
       countIndex = 0;
     }
     if (stripByteCounts[countIndex] == (rowsPerStrip[0] * tileWidth) &&
-      pixel > 1)
+      pixel > 1 && compression == TiffCompression.UNCOMPRESSED)
     {
       stripByteCounts[countIndex] *= pixel;
     }
@@ -960,18 +954,7 @@ public class TiffParser implements Closeable {
       stripOffsets = ifd.getStripOffsets();
     }
 
-    if (ifd.get(IFD.STRIP_BYTE_COUNTS) instanceof OnDemandLongArray) {
-      OnDemandLongArray counts = (OnDemandLongArray) ifd.get(IFD.STRIP_BYTE_COUNTS);
-      if (counts != null) {
-        counts.setStream(in);
-      }
-    }
-    if (ifd.get(IFD.TILE_BYTE_COUNTS) instanceof OnDemandLongArray) {
-      OnDemandLongArray counts = (OnDemandLongArray) ifd.get(IFD.TILE_BYTE_COUNTS);
-      if (counts != null) {
-        counts.setStream(in);
-      }
-    }
+    updateOnDemandStreams(ifd);
 
     long[] stripByteCounts = ifd.getStripByteCounts();
 
@@ -1061,10 +1044,14 @@ public class TiffParser implements Closeable {
           }
         }
       }
+      // buf may be larger than the actual image, so don't use buf.length
+      // to determine the number of bytes per channel
+      // since offset is updated after every tile copy, it reflects the
+      // actual number of bytes that were read and copied into buf
       if (effectiveChannels > 1) {
-        byte[][] split = new byte[effectiveChannels][buf.length / effectiveChannels];
+        byte[][] split = new byte[effectiveChannels][offset / effectiveChannels];
         for (int c=0; c<split.length; c++) {
-          split[c] = ImageTools.splitChannels(buf, c, effectiveChannels, bytes, false, true);
+          split[c] = ImageTools.splitChannels(buf, split[c], c, effectiveChannels, bytes, false, true, split[c].length);
         }
         for (int c=0; c<split.length; c++) {
           System.arraycopy(split[c], 0, buf, c * split[c].length, split[c].length);
@@ -1464,5 +1451,23 @@ public class TiffParser implements Closeable {
       getNextOffset(0) : in.getFilePointer();
 
     return new TiffIFDEntry(entryTag, entryType, valueCount, offset);
+  }
+
+  private void updateOnDemandStreams(IFD ifd) {
+    int[] tileTags = new int[] {
+      IFD.STRIP_OFFSETS,
+      IFD.TILE_OFFSETS,
+      IFD.STRIP_BYTE_COUNTS,
+      IFD.TILE_BYTE_COUNTS
+    };
+
+    for (int tag : tileTags) {
+      if (ifd.get(tag) instanceof OnDemandLongArray) {
+        OnDemandLongArray array = (OnDemandLongArray) ifd.get(tag);
+        if (array != null) {
+          array.setStream(in);
+        }
+      }
+    }
   }
 }

@@ -32,8 +32,6 @@
 
 package loci.formats.tools;
 
-import com.google.common.base.Joiner;
-
 import java.awt.image.IndexColorModel;
 import java.io.BufferedReader;
 import java.io.File;
@@ -316,7 +314,7 @@ public final class ImageConverter {
     SortedMap<String, String> extensions = new TreeMap<String, String>();
     for (int i=0; i<writers.length; i++) {
       extensions.put(writers[i].getFormat(),
-        '.' + Joiner.on(", .").join(writers[i].getSuffixes()));
+        '.' + String.join(", .", writers[i].getSuffixes()));
     }
     return extensions;
   }
@@ -329,7 +327,7 @@ public final class ImageConverter {
       String[] compressionTypes = writers[i].getCompressionTypes();
       if (compressionTypes != null) {
         compressions.put(writers[i].getFormat(),
-          Joiner.on(", ").join(compressionTypes));
+          String.join(", ", compressionTypes));
       }
     }
     return compressions;
@@ -485,7 +483,7 @@ public final class ImageConverter {
     // TODO: there may be other options not compatible with -precompressed
     if (precompressed &&
       (width_crop > 0 || height_crop > 0 ||
-      pyramidResolutions > 1 ||
+      pyramidScale > 1 || pyramidResolutions > 1 ||
       fillColor != null ||
       autoscale
       ))
@@ -589,6 +587,23 @@ public final class ImageConverter {
     } else {
       width = Math.min(reader.getSizeX(), width_crop);
       height = Math.min(reader.getSizeY(), height_crop);
+    }
+
+    // want to generate a pyramid but no resolution count specified
+    // calculate based upon the scale and image size
+    // the tile size has not been yet been set on the writer,
+    // and the writer needs a MetadataRetrieve with resolutions populated first
+    if (pyramidScale > 1 && pyramidResolutions == 1) {
+      pyramidResolutions = 0;
+      int checkWidth = width;
+      int checkHeight = height;
+      while (checkWidth >= (int) Math.max(saveTileWidth, pyramidScale) &&
+        checkHeight >= (int) Math.max(saveTileHeight, pyramidScale))
+      {
+        pyramidResolutions++;
+        checkWidth /= pyramidScale;
+        checkHeight /= pyramidScale;
+      }
     }
 
     if (channel >= reader.getEffectiveSizeC()) {
@@ -1230,6 +1245,12 @@ public final class ImageConverter {
       int height = meta.getPixelsSizeY(series).getValue();
       for (int i=1; i<pyramidResolutions; i++) {
         int scale = (int) Math.pow(pyramidScale, i);
+        if (width < scale || height < scale) {
+          LOGGER.warn("Specified pyramid resolutions {} too large; adjusted to {}",
+            pyramidResolutions, i);
+          pyramidResolutions = i;
+          break;
+        }
         ((OMEPyramidStore) meta).setResolutionSizeX(
           new PositiveInteger(width / scale), series, i);
         ((OMEPyramidStore) meta).setResolutionSizeY(

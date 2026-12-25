@@ -701,7 +701,8 @@ public final class FormatTools {
   /**
    * Converts index from the given dimension order to the reader's native one.
    * This method is useful for shuffling the planar order around
-   * (rather than eassigning ZCT sizes as {@link DimensionSwapper} does).
+   * (rather than reassigning ZCT sizes as {@code loci.formats.DimensionSwapper}
+   * in the formats-bsd component does).
    *
    * @throws FormatException Never actually thrown.
    */
@@ -720,7 +721,8 @@ public final class FormatTools {
   /**
    * Converts index from one dimension order to another.
    * This method is useful for shuffling the planar order around
-   * (rather than eassigning ZCT sizes as {@link DimensionSwapper} does).
+   * (rather than reassigning ZCT sizes as {@code loci.formats.DimensionSwapper}
+   * in the formats-bsd component does).
    *
    * @param origOrder Original dimension order.
    * @param newOrder New dimension order.
@@ -1407,7 +1409,7 @@ public final class FormatTools {
    * specified output file.  The ImageReader and ImageWriter classes are used
    * for input and output, respectively.  To use other IFormatReader or
    * IFormatWriter implementation,
-   * @see #convert(IFormatReader, IFormatWriter, String).
+   * @see #convert(IFormatReader, IFormatWriter, String)
    *
    * @param input the full path name of the existing input file
    * @param output the full path name of the output file to be created
@@ -1499,7 +1501,7 @@ public final class FormatTools {
    * @param pixelType the pixel type.
    * @return an array containing the min and max as elements 0 and 1,
    * respectively.
-   * @throws IOException if the pixel type is floating point or invalid.
+   * @throws IllegalArgumentException if the pixel type is floating point or invalid.
    */
   public static long[] defaultMinMax(int pixelType) {
     long min = 0 , max = 0;
@@ -1674,6 +1676,36 @@ public final class FormatTools {
     }
     LOGGER.debug("Expected positive value for PhysicalSize; got {}", value);
     return null;
+  }
+
+  /**
+   * Calculate a physical size representing a scaled dimension (e.g. subresolution of a pyramid)
+   * using the original physical size and the scale factor between two lengths in pixels.
+   *
+   * @param original physical size of the source dimension
+   * @param originalPixels size in pixels of the source dimension
+   * @param scaledPixels size in pixels of the scaled dimension
+   */
+  public static Length getScaledPhysicalSize(Length original, int originalPixels, int scaledPixels) {
+    if (scaledPixels == 0) {
+      return null;
+    }
+    double scale = (double) originalPixels / scaledPixels;
+    return getScaledPhysicalSize(original, scale);
+  }
+
+  /**
+   * Calculate a physical size representing a scaled dimension (e.g. subresolution of a pyramid)
+   * using the original physical size and the given scale factor.
+   *
+   * @param original physical size of the source dimension
+   * @param scale value by which to multiply the original size
+   */
+  public static Length getScaledPhysicalSize(Length original, double scale) {
+    if (original == null) {
+      return null;
+    }
+    return new Length(original.value().doubleValue() * scale, original.unit());
   }
 
   /**
@@ -2163,13 +2195,18 @@ public final class FormatTools {
     boolean sameCodec = true;
     Codec writerCodec = ((ICompressedTileWriter) writer).getCodec();
     for (int no=0; no<reader.getImageCount(); no++) {
-      Codec readerCodec = ((ICompressedTileReader) reader).getTileCodec(no);
-      if ((writerCodec == null && readerCodec != null) ||
-        (writerCodec != null && readerCodec == null) ||
-        !writerCodec.getClass().equals(readerCodec.getClass()))
-      {
-        sameCodec = false;
-        break;
+      try {
+        Codec readerCodec = ((ICompressedTileReader) reader).getTileCodec(no);
+        if ((writerCodec == null && readerCodec != null) ||
+          (writerCodec != null && readerCodec == null) ||
+          !writerCodec.getClass().equals(readerCodec.getClass()))
+        {
+          sameCodec = false;
+          break;
+        }
+      }
+      catch (UnsupportedOperationException e) {
+        return false;
       }
     }
 

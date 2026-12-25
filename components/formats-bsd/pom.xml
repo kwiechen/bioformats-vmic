@@ -6,9 +6,9 @@
   <modelVersion>4.0.0</modelVersion>
 
   <parent>
-    <groupId>ome</groupId>
+    <groupId>org.openmicroscopy</groupId>
     <artifactId>pom-bio-formats</artifactId>
-    <version>8.4.0-SNAPSHOT</version>
+    <version>9.1.0-SNAPSHOT</version>
     <relativePath>../..</relativePath>
   </parent>
 
@@ -54,9 +54,9 @@
       <version>${ome-codecs.version}</version>
     </dependency>
     <dependency>
-      <groupId>${project.groupId}</groupId>
-      <artifactId>turbojpeg</artifactId>
-      <version>${project.version}</version>
+      <groupId>com.glencoesoftware</groupId>
+      <artifactId>libjpeg-turbo</artifactId>
+      <version>${turbojpeg.version}</version>
     </dependency>
     <dependency>
       <groupId>org.scijava</groupId>
@@ -113,7 +113,7 @@
     <dependency>
       <groupId>org.json</groupId>
       <artifactId>json</artifactId>
-      <version>20231013</version>
+      <version>20260719</version>
     </dependency>
 
 
@@ -243,6 +243,9 @@
           <projectName>BSD implementations of Bio-Formats readers and writers</projectName>
         </configuration>
       </plugin>
+      <plugin>
+        <artifactId>maven-javadoc-plugin</artifactId>
+       </plugin>
     </plugins>
   </build>
 
