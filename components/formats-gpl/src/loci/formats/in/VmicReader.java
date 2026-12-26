@@ -104,6 +104,15 @@ public class VmicReader extends SubResolutionFormatReader {
   /** Buffer size for extracting the inner zip archive to a temporary file. */
   private static final int BUFFER_SIZE = 8192;
 
+  /**
+   * Minimum size (in pixels) of a resolution level to expose. DZI levels below
+   * this carry no information, and rounding can make consecutive levels
+   * identical (e.g. 1x1 followed by 1x1), which makes image servers built on
+   * Bio-Formats (e.g. QuPath) drop levels with the warning
+   * "Resolution levels are out of order".
+   */
+  private static final int MIN_LEVEL_SIZE = 16;
+
   // -- Fields --
 
   /** Tile size in pixels. */
@@ -274,6 +283,16 @@ public class VmicReader extends SubResolutionFormatReader {
   public int getOptimalTileHeight() {
     FormatTools.assertId(currentId, true, 1);
     return tileSize;
+  }
+
+  /* @see loci.formats.IFormatReader#openThumbBytes(int) */
+  @Override
+  public byte[] openThumbBytes(int no) throws FormatException, IOException {
+    int currentResolution = getResolution();
+    setResolution(getResolutionCount() - 1);
+    byte[] thumb = super.openThumbBytes(no);
+    setResolution(currentResolution);
+    return thumb;
   }
 
   /* @see loci.formats.IFormatReader#close(boolean) */
@@ -526,33 +545,43 @@ public class VmicReader extends SubResolutionFormatReader {
     m0.metadataComplete = true;
     m0.indexed = false;
     m0.falseColor = false;
-    m0.thumbSizeX = thumbWidth;
-    m0.thumbSizeY = thumbHeight;
 
-    // add the remaining Deep Zoom levels as sub-resolutions of the single
-    // series, from largest to smallest; getResolutionCount() and
-    // setResolution(int) are provided by SubResolutionFormatReader
-    for (int level = maxLevel - 1; level >= 0; level--) {
-      CoreMetadata ms = new CoreMetadata();
-      ms.sizeX = levelSize(width, level);
-      ms.sizeY = levelSize(height, level);
-      ms.sizeZ = m0.sizeZ;
-      ms.sizeT = m0.sizeT;
-      ms.sizeC = m0.sizeC;
-      ms.rgb = m0.rgb;
-      ms.imageCount = m0.imageCount;
-      ms.pixelType = m0.pixelType;
-      ms.dimensionOrder = m0.dimensionOrder;
-      ms.interleaved = m0.interleaved;
-      ms.littleEndian = m0.littleEndian;
-      ms.metadataComplete = m0.metadataComplete;
-      ms.indexed = m0.indexed;
-      ms.falseColor = m0.falseColor;
-      ms.resolutionCount = 1;
-      ms.thumbSizeX = thumbWidth;
-      ms.thumbSizeY = thumbHeight;
+    m0.resolutionCount = 1;
+
+    // deep zoom pyramid subresolutions, largest to smallest
+    int previousWidth = width;
+    int previousHeight = height;
+    for (int i = maxLevel - 1; i >= 0; i--) {
+      int levelWidth = (int) Math.round(width * Math.pow(2, i - maxLevel));
+      int levelHeight = (int) Math.round(height * Math.pow(2, i - maxLevel));
+
+      // stop at the smallest useful level; degenerate levels are never exposed,
+      // so they are never read or written by clients (QuPath, bfconvert, ...)
+      if (levelWidth < MIN_LEVEL_SIZE || levelHeight < MIN_LEVEL_SIZE) {
+        break;
+      }
+      // levels must strictly decrease (QuPath rejects anything else)
+      if (levelWidth >= previousWidth || levelHeight >= previousHeight) {
+        break;
+      }
+
+      CoreMetadata ms = new CoreMetadata(this, 0);
       core.add(0, ms);
+      ms.sizeX = levelWidth;
+      ms.sizeY = levelHeight;
+      ms.sizeT = m0.sizeT;
+      ms.imageCount = m0.imageCount;
+      ms.thumbnail = true;
+      ms.resolutionCount = 1;
+      m0.resolutionCount += 1;
+
+      previousWidth = levelWidth;
+      previousHeight = levelHeight;
     }
+
+    // the smallest exposed level doubles as the thumbnail source
+    m0.thumbSizeX = previousWidth;
+    m0.thumbSizeY = previousHeight;
   }
 
   /**
