@@ -516,20 +516,6 @@ public class VmicReader extends SubResolutionFormatReader {
     maxLevel = 32 - Integer.numberOfLeadingZeros(
       Math.max(width, height) - 1);
 
-    // find the largest level that fits into a single tile; it makes the
-    // most useful thumbnail
-    int thumbLevel = 0;
-    for (int level = maxLevel; level >= 0; level--) {
-      if (levelSize(width, level) <= tileSize &&
-        levelSize(height, level) <= tileSize)
-      {
-        thumbLevel = level;
-        break;
-      }
-    }
-    int thumbWidth = levelSize(width, thumbLevel);
-    int thumbHeight = levelSize(height, thumbLevel);
-
     CoreMetadata m0 = core.get(0, 0);
     m0.interleaved = false;
     m0.littleEndian = false;
